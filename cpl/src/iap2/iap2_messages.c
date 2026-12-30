@@ -160,7 +160,8 @@ static size_t put_call_ids(uint16_t *sent, size_t count)
     return count;
 }
 
-/* Ids and parameters as in catplay's iap2.rs; not yet tried with a phone. */
+/* Ids and parameters as in catplay's iap2.rs. Dialing has worked with a phone; accept and end have not been tried over
+ * iAP2 (they go as the button while CarPlay takes input). */
 uint16_t iap2_build_call_request(struct iap2_buf *b, int what, const char *number)
 {
     if (what == CICPLAY_PHONE_DIAL) {

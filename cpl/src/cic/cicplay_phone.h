@@ -37,15 +37,17 @@ struct cicplay_phone {
     char number[CICPLAY_PHONE_TEXT]; /* the phone's RemoteID: not necessarily digits only */
 };
 
-/* 0, or -1 (CarPlay is not running, or the data is being written: try again); *out is then unchanged. */
-int cicplay_phone_get(struct cicplay_phone *out);
+/* 0, or -1 (CarPlay is not running, or the data is being written: try again); *out is then unchanged.
+ * size: sizeof(*out). Never more than that is written, so fields may be added at the end. */
+int cicplay_phone_get(struct cicplay_phone *out, uint32_t size);
 
 /* what: */
 enum { CICPLAY_PHONE_DIAL = 1, CICPLAY_PHONE_ACCEPT = 2, CICPLAY_PHONE_END = 3 };
 
-/* 0 queued, -1 refused: no phone linked, unknown `what`, or for DIAL a number that is NULL, empty, over 63 characters
+/* 0 queued, -1 refused: no phone linked, unknown `what`, ACCEPT with nothing ringing, END with no call, or for DIAL a number that is NULL, empty, over 63 characters
  * or has others than digits + * #. `number` is ignored otherwise. One request is held, the latest; it is dropped if
- * not taken within 2 s. 0 does not say the phone did it: watch call_state. */
+ * not taken within 2 s. ACCEPT and END are for the call cicplay_phone_get shows: if its state or the call itself has
+ * changed when the request is sent, it is dropped. 0 does not say the phone did it: watch call_state. */
 int cicplay_phone_request(int what, const char *number);
 
 #ifdef __cplusplus

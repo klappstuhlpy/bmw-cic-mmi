@@ -53,6 +53,9 @@ static unsigned g_linked;                    /* g_publish: bit per subscribed li
 static int g_request;                        /* g_publish, with its time and number */
 static uint32_t g_request_ms;
 static char g_request_number[CICPLAY_PHONE_TEXT];
+static char g_shown_uuid[40];                /* g_publish: the CallUUID of the call in g_phone */
+static char g_request_uuid[40];              /* g_publish: the call an accept or end was asked for, */
+static uint8_t g_request_state;              /* and its state then */
 
 /* Logging state. */
 static uint32_t g_np_logged_ms;
@@ -133,8 +136,7 @@ static void take_string(const uint8_t *body, size_t len, uint16_t id, char *dst,
     dst[n] = '\0';
 }
 
-/* CommunicationsUpdate: 0 SignalStrength (u8, 0..5 bars), 4 CarrierName. Ids as in catplay's iap2.rs, not yet seen
- * from a phone here. */
+/* CommunicationsUpdate: 0 SignalStrength (u8, 0..5 bars), 4 CarrierName. Ids as in catplay's iap2.rs. */
 static void on_communications(enum iap2_link link, const uint8_t *body, size_t len)
 {
     struct iap2_param p;
@@ -172,11 +174,12 @@ static void publish_call(void)
     g_phone.direction = best->direction;
     memcpy(g_phone.name, best->name, sizeof(g_phone.name));
     memcpy(g_phone.number, best->number, sizeof(g_phone.number));
+    memcpy(g_shown_uuid, best->uuid, sizeof(g_shown_uuid));
     pthread_mutex_unlock(&g_publish);
 }
 
 /* CallStateUpdate: 0 RemoteID, 1 DisplayName, 2 Status, 3 Direction, 4 CallUUID (ids and values as in catplay's
- * iap2.rs, not yet seen from a phone here). */
+ * iap2.rs). */
 static void on_call_state(enum iap2_link link, const uint8_t *body, size_t len)
 {
     struct iap2_param p;
@@ -256,12 +259,13 @@ static void link_gone(unsigned links)
     pthread_mutex_unlock(&g_publish);
 }
 
-int cicplay_phone_get(struct cicplay_phone *out)
+int cicplay_phone_get(struct cicplay_phone *out, uint32_t size)
 {
     if (!out || !cicplay_busy() || pthread_mutex_trylock(&g_publish) != 0)
         return -1;
-    *out = g_phone;
-    out->linked = g_linked != 0;
+    struct cicplay_phone p = g_phone;
+    p.linked = g_linked != 0;
+    memcpy(out, &p, size < sizeof(p) ? size : sizeof(p));
     pthread_mutex_unlock(&g_publish);
     return 0;
 }
@@ -277,8 +281,12 @@ int cicplay_phone_request(int what, const char *number)
         return -1;
     int rc = -1;
     pthread_mutex_lock(&g_publish);
-    if (g_linked) {
+    int no_call = what == CICPLAY_PHONE_ACCEPT ? g_phone.call_state != CICPLAY_PHONE_RINGING
+                  : what == CICPLAY_PHONE_END && g_phone.call_state == CICPLAY_PHONE_IDLE;
+    if (g_linked && !no_call) {
         g_request = what;
+        g_request_state = g_phone.call_state;
+        memcpy(g_request_uuid, g_shown_uuid, sizeof(g_request_uuid));
         g_request_ms = cpl_meta_now_ms();
         snprintf(g_request_number, sizeof(g_request_number), "%s", number);
         rc = 0;
@@ -292,6 +300,10 @@ int cpl_meta_take_request(char number[CICPLAY_PHONE_TEXT])
     pthread_mutex_lock(&g_publish);
     int what = cpl_meta_now_ms() - g_request_ms <= REQUEST_MS ? g_request : 0;
     memcpy(number, g_request_number, CICPLAY_PHONE_TEXT);
+    /* A Drop for a ringing call that has gone would hang up the one talking. */
+    if ((what == CICPLAY_PHONE_ACCEPT || what == CICPLAY_PHONE_END) &&
+        (g_request_state != g_phone.call_state || strcmp(g_request_uuid, g_shown_uuid)))
+        what = 0;
     g_request = 0;
     pthread_mutex_unlock(&g_publish);
     return what;
