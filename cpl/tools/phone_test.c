@@ -86,7 +86,17 @@ int main(void)
     call("c", CICPLAY_PHONE_RINGING, "Third", NULL);
     assert(cicplay_phone_request(CICPLAY_PHONE_ACCEPT, NULL) == 0);
     assert(cpl_meta_take_request(number) == CICPLAY_PHONE_ACCEPT); /* still ringing: sent */
+    /* Declined while ringing, answered on the phone meanwhile: not hung up. */
+    assert(cicplay_phone_request(CICPLAY_PHONE_END, NULL) == 0);
+    call("c", CICPLAY_PHONE_ACTIVE, "Third", NULL);
+    assert(!cpl_meta_take_request(number));
     call("c", CICPLAY_PHONE_IDLE, NULL, NULL);
+    /* Ended while dialling, the other side picks up meanwhile: still ended. */
+    call("d", CICPLAY_PHONE_SENDING, "Fourth", NULL);
+    assert(cicplay_phone_request(CICPLAY_PHONE_END, NULL) == 0);
+    call("d", CICPLAY_PHONE_ACTIVE, "Fourth", NULL);
+    assert(cpl_meta_take_request(number) == CICPLAY_PHONE_END);
+    call("d", CICPLAY_PHONE_IDLE, NULL, NULL);
     assert(get(&p) == 0 && p.call_state == CICPLAY_PHONE_ACTIVE && p.direction == 1 &&
            !strcmp(p.name, "SecretName") && !strcmp(p.number, "5551234"));
     assert(!strstr(g_log, "Secret") && !strstr(g_log, "5551234"));

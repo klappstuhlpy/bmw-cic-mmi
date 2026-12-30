@@ -300,9 +300,12 @@ int cpl_meta_take_request(char number[CICPLAY_PHONE_TEXT])
     pthread_mutex_lock(&g_publish);
     int what = cpl_meta_now_ms() - g_request_ms <= REQUEST_MS ? g_request : 0;
     memcpy(number, g_request_number, CICPLAY_PHONE_TEXT);
-    /* A Drop for a ringing call that has gone would hang up the one talking. */
+    /* A Drop for a ringing call that has gone would hang up the one talking. An END for a call of ours holds
+       while it goes from dialling to talking. */
     if ((what == CICPLAY_PHONE_ACCEPT || what == CICPLAY_PHONE_END) &&
-        (g_request_state != g_phone.call_state || strcmp(g_request_uuid, g_shown_uuid)))
+        (strcmp(g_request_uuid, g_shown_uuid) ||
+         (g_request_state != g_phone.call_state &&
+          (what == CICPLAY_PHONE_ACCEPT || g_request_state == CICPLAY_PHONE_RINGING))))
         what = 0;
     g_request = 0;
     pthread_mutex_unlock(&g_publish);
