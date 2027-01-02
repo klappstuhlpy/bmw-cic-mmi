@@ -94,6 +94,8 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_status[128] = "not started";
 static char g_result[192] = "";
 static volatile int g_busy = 0;
+static volatile int g_shared;          /* over isaacrivas10's drivers, and CarPlay has not had the sound yet (cicplay_waiting) */
+static volatile long long g_bt_came_ms; /* mono_ms() of a phone's last iAP2 channel over Bluetooth; 0 none */
 static volatile int g_stop = 0;
 static volatile int g_closed = 0;          /* the wired iAP2 link ended */
 static volatile int g_video_ready = 0;     /* codec configuration seen this session */
@@ -418,8 +420,10 @@ static void media_apply(struct session *s)
     /* FACBMIC is opened at the first picture and kept open until the session
      * ends (voice_stop), route or not: a call or Siri with the picture hidden
      * still needs it, and BMW's speech service must not get it first. */
-    if (want)
+    if (want) {
+        g_shared = 0;
         voice_capture_want(1);
+    }
     if (want) {
         LOGI(TAG, "video route ours: DSP output on");
         pthread_mutex_lock(&g_video_lock);
@@ -1416,6 +1420,7 @@ static void on_wl_rfcomm_ready(void *user, struct cp_stream *stream, const char 
     g_pending_bt_stream = stream;
     snprintf(g_bt_peer, sizeof(g_bt_peer), "%s", peer_mac ? peer_mac : "");
     g_bt_waits_sta = 1;
+    g_bt_came_ms = mono_ms();
     pthread_mutex_unlock(&g_lock);
     if (old)
         old->close(old);
@@ -2296,6 +2301,7 @@ static void *worker(void *arg)
     wireless = !cp_usb_qnx_dead() && !cp_usb_qnx_apple_present() && cp_rtl_qnx_probe(400);
     pthread_mutex_lock(&g_lock);
     g_wireless_mode = wireless;
+    g_shared = g_shared && wireless;
     g_bt_peer[0] = '\0';
     g_sta_here = g_sta_fresh = g_bt_waits_sta = 0;
     g_said_bt[0] = '\0';
@@ -2379,6 +2385,7 @@ static void *worker(void *arg)
         status(CPL_MSG_WL_STARTING);
         /* Both of isaacrivas10's drivers run: they have the dongle, and this session is their client. */
         int drivers = cp_drivers_wait(CP_DRIVERS_DEV, CP_DRIVERS_APPS, 30000, cicplay_stopping);
+        g_shared = drivers;
         LOGI(TAG, "wireless over %s", drivers ? "cicwlan and cicbt" : "our own driver");
         if (drivers && !(dongle_held = cp_rtl_qnx_hold() == 0))
             LOGW(TAG, "no connection to io-usb: an unplugged dongle will not be noticed");
@@ -2755,9 +2762,13 @@ int cicplay_start(void)
 {
     pthread_attr_t a;
     pthread_t t;
-    int busy;
+    int busy, shared = cp_drivers_present(CP_DRIVERS_DEV); /* as it looks now; the worker decides */
     pthread_mutex_lock(&g_lock);         /* called from the HMI thread and from the plugin's auto-open thread */
     busy = g_busy;
+    if (!busy) {
+        g_bt_came_ms = g_start_sent_ms = 0;
+        g_shared = shared;
+    }
     g_busy = 1;
     pthread_mutex_unlock(&g_lock);
     if (busy)
@@ -2784,6 +2795,16 @@ int cicplay_start(void)
 }
 
 int cicplay_busy(void) { return g_busy; }
+
+/* cicplay_phone.h. A phone that opened iAP2 has BT_CAME_MS to come to AirPlay, so the microphone is given back before
+ * the first picture opens it. */
+#define BT_CAME_MS 60000
+int cicplay_waiting(void)
+{
+    long long came = g_bt_came_ms;
+    return g_busy && g_shared && !g_start_sent_ms && !g_tunnel_up && !g_mirror_session && !on_wl_airplay_came(NULL) &&
+           (!came || mono_ms() - came > BT_CAME_MS);
+}
 
 /* Non-zero once Disconnect (CICPLAY_IN_BYEBYE) asked the session to stop: the
  * cancel hook for the USB and pairing waits (usb_iphone_qnx.c). */

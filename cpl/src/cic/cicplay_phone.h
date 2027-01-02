@@ -1,7 +1,7 @@
 /*
  * CarPlay's phone for another plugin in the same process: signal, the current call, dial, accept, end.
- * Self-contained: copy this file, then dlopen("libcicplay.so", RTLD_NOW | RTLD_NOLOAD) and dlsym the two names.
- * Both may be called from any thread and never wait for the phone. Names and numbers are the user's: never log them.
+ * Self-contained: copy this file, then dlopen("libcicplay.so", RTLD_NOW | RTLD_NOLOAD) and dlsym the names.
+ * All may be called from any thread and never wait for the phone. Names and numbers are the user's: never log them.
  */
 #ifndef CICPLAY_PHONE_H
 #define CICPLAY_PHONE_H
@@ -49,6 +49,11 @@ enum { CICPLAY_PHONE_DIAL = 1, CICPLAY_PHONE_ACCEPT = 2, CICPLAY_PHONE_END = 3 }
  * not taken within 2 s. ACCEPT and END are for the call cicplay_phone_get shows: if its state or the call itself has
  * changed when the request is sent, it is dropped. 0 does not say the phone did it: watch call_state. */
 int cicplay_phone_request(int what, const char *number);
+
+/* 1: a session runs (cicplay_busy), but only waits for its phone over the shared drivers (cicbt, cicwlan): the dongle,
+ * the phones and the sound are free for others until this is 0. 0: no session, or one that needs them for itself
+ * (wired, the plugin's own driver, a phone in CarPlay or about to be). */
+int cicplay_waiting(void);
 
 #ifdef __cplusplus
 }
