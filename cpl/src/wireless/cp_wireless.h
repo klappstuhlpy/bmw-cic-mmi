@@ -43,6 +43,8 @@ struct cp_wireless_cfg {
     /* Non-zero once the start is no longer wanted: cp_wireless_start looks at it between its steps (the longest takes
      * some 2.5 s), undoes what it did and returns NULL. May be NULL. */
     int (*cancelled)(void);
+    /* Over the drivers: 1 while iAP2 runs in AirPlay (bt_cicbt.h). May be NULL. */
+    int (*iap2_up)(void *user);
     void *user;
     /* More Bonjour services on the AP beside CarPlay's (net/cp_mdns.h), e.g. a screen mirroring receiver. */
     const struct cp_mdns_extra *mdns_extra;

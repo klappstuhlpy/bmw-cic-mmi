@@ -215,9 +215,12 @@ static void event(struct bt_cicbt *c, const char *l)
     if (sscanf(l, "here %u", &d) == 1 && d >= 1 && d <= PHONES) {
         c->here |= 1u << (d - 1);
         c->tried &= ~(1u << (d - 1));
-        if (!c->streams || c->streams->closed)
+        c->no_iap &= ~(1u << (d - 1));
+        if (!c->ran && (!c->streams || c->streams->closed))
             c->want = 1;
         c->next = now_ms() + OPEN_AFTER_MS;
+    } else if (sscanf(l, "known %u", &d) == 1 && d >= 1 && d <= PHONES) {
+        c->no_iap &= ~(1u << (d - 1)); /* maybe another phone than the one that had this number */
     } else if (sscanf(l, "gone %u", &d) == 1 && d >= 1 && d <= PHONES) {
         c->here &= ~(1u << (d - 1));
     } else if (strcmp(l, "off") == 0) {
@@ -272,7 +275,7 @@ static void call_tick(struct bt_cicbt *c)
     }
     if (c->soon) {
         c->soon = 0;
-        c->tried = 0;
+        c->tried = c->no_iap = 0;
         if (c->next > now_ms() + OPEN_AFTER_MS)
             c->next = now_ms() + OPEN_AFTER_MS;
     }
@@ -334,6 +337,11 @@ static void *client_main(void *arg)
         if (d > 0 && c->streams && d != c->last && (c->session || !c->streams->closed)) {
             LOGI(TAG, "device %d wants iAP2 while another phone has it: not now", d);
             shut(&c->serve); /* as bt_stack.c may_come_locked: its iAP2 would end the first one's CarPlay */
+        } else if (d > 0 && c->cfg.iap2_up && c->cfg.iap2_up(c->cfg.user)) {
+            /* cicbt keeps the Bluetooth link that bt_stack.c drops, so the phone can open iAP2 a second time. Handed on,
+             * it would end the one that carries position, titles and calls. */
+            LOGI(TAG, "device %d opens iAP2 again, which runs over AirPlay already: not needed", d);
+            shut(&c->serve);
         } else if (d > 0) {
             shut(&c->call);
             hand_over(c, &c->serve, d);
@@ -356,15 +364,20 @@ struct bt_cicbt *bt_cicbt_start(const struct bt_cicbt_cfg *cfg)
 {
     struct bt_cicbt *c = calloc(1, sizeof(*c));
     struct timespec ts = {0, 250000000L};
-    int64_t end = now_ms() + 10000;
+    int64_t start = now_ms();
+    int n, wait_ms = 10000;
     char t[64];
     if (!c)
         return NULL;
     c->cfg = *cfg;
     c->events = c->serve = c->call = -1;
-    while (!c->mac[0] && now_ms() < end && !(cfg->cancelled && cfg->cancelled())) {
-        if (ask(cfg->path, "address\n", t, sizeof(t)) < 0 || sscanf(t, "address %17s", c->mac) != 1)
-            nanosleep(&ts, NULL);
+    while (!c->mac[0] && now_ms() - start < wait_ms && !(cfg->cancelled && cfg->cancelled())) {
+        n = ask(cfg->path, "address\n", t, sizeof(t));
+        if (n >= 0 && sscanf(t, "address %17s", c->mac) == 1)
+            break;
+        if (n >= 0 && strcmp(t, "failed off") == 0)
+            wait_ms = 30000; /* it runs, and the stick's Bluetooth is still starting: at a cold boot */
+        nanosleep(&ts, NULL);
     }
     if (strlen(c->mac) != 17 || pthread_create(&c->thread, NULL, client_main, c) != 0) {
         LOGE(TAG, "cicbt's Bluetooth is not ready");
@@ -407,7 +420,10 @@ void bt_cicbt_manual(struct bt_cicbt *c) { c->manual = 1; }
 void bt_cicbt_hold(struct bt_cicbt *c, int off) { c->off = off; }
 void bt_cicbt_session(struct bt_cicbt *c, int on)
 {
+    int began = on && !c->session;
     if (on)
         c->ran = 1;
     c->session = on;
+    if (began)
+        c->want = 0; /* what was wanted before is reached */
 }

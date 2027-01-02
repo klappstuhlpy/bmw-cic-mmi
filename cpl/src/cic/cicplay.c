@@ -138,6 +138,7 @@ static struct cp_wireless *g_wireless = NULL;
 static struct cp_stream *g_pending_bt_stream = NULL;
 static char g_bt_peer[24] = "";
 static volatile int g_bt_drop_req = 0;
+static volatile int g_tunnel_up; /* iAP2 runs in AirPlay */
 /* Which of several phones is here (under g_lock). The Wi-Fi shows a phone under an address of its own, so the first one
  * to join after the Bluetooth link came is taken for the phone on that link, and remembered (bt_stack.h). */
 static uint8_t g_sta[6];
@@ -1375,6 +1376,7 @@ static void on_iap2_stage(void *user, enum iap2_link link, enum iap2_stage stage
     if (stage == IAP2_STAGE_CARPLAY_START_SENT && !g_start_sent_ms)
         g_start_sent_ms = mono_ms();
     if (link == IAP2_LINK_TUNNEL && stage == IAP2_STAGE_SUBSCRIBED) {
+        g_tunnel_up = 1;
         LOGI(TAG, "wireless iAP2 tunnel subscribed: dropping BT bootstrap link");
         g_bt_drop_req = 1;
         wake_worker();
@@ -1387,6 +1389,8 @@ static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reas
     (void)user;
     LOGI(TAG, "iap2[%d] closed: %s (%s)", (int)link, iap2_close_reason_name(reason), detail);
     cpl_meta_link_closed(link);
+    if (link == IAP2_LINK_TUNNEL)
+        g_tunnel_up = 0;
     if (link == IAP2_LINK_USB) {
         pthread_mutex_lock(&g_lock);
         snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_IAP2_ENDED); /* the reason: logged above */
@@ -1396,6 +1400,8 @@ static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reas
 }
 
 /* ---------------- Wireless transport callbacks ---------------- */
+
+static int on_wl_iap2_up(void *user) { (void)user; return g_tunnel_up; }
 
 static void on_wl_rfcomm_ready(void *user, struct cp_stream *stream, const char *peer_mac)
 {
@@ -2265,7 +2271,7 @@ static void *worker(void *arg)
     g_said_bt[0] = '\0';
     g_said_has_wifi = 0;
     pthread_mutex_unlock(&g_lock);
-    g_bt_drop_req = 0;
+    g_bt_drop_req = g_tunnel_up = 0;
 
     ac.microphone = true;     /* FACBMIC voice 2 (voice_qnx.c) */
     offer_codecs(&ac, wireless);
@@ -2378,6 +2384,7 @@ static void *worker(void *arg)
         wlcfg.on_sta_authorized = on_wl_sta_authorized;
         wlcfg.on_sta_disconnected = on_wl_sta_disconnected;
         wlcfg.airplay_came = on_wl_airplay_came;
+        wlcfg.iap2_up = on_wl_iap2_up;
         wlcfg.on_progress = on_wl_progress;
         wlcfg.on_ctrl_unpublished = on_wl_ctrl_unpublished;
         wlcfg.user = &s;

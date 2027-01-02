@@ -845,6 +845,12 @@ static void on_bt_rfcomm_ready(void *user, struct cp_stream *stream, const char 
         w->cfg.on_rfcomm_ready(w->cfg.user, stream, peer_mac);
 }
 
+static int cb_iap2_up(void *user)
+{
+    struct cp_wireless *w = user;
+    return w->cfg.iap2_up ? w->cfg.iap2_up(w->cfg.user) : 0;
+}
+
 static void on_bt_rfcomm_closed(void *user, const char *peer_mac)
 {
     struct cp_wireless *w = user;
@@ -1273,6 +1279,7 @@ struct cp_wireless *cp_wireless_start_drivers(const struct cp_wireless_cfg *cfg,
         bcfg.path = bluetooth;
         bcfg.on_ready = on_bt_rfcomm_ready;
         bcfg.cancelled = cfg->cancelled;
+        bcfg.iap2_up = cb_iap2_up;
         bcfg.user = w;
         g_failed = "Bluetooth driver";
         w->cicbt = bt_cicbt_start(&bcfg);
