@@ -37,7 +37,8 @@ struct cicplay_phone {
     char number[CICPLAY_PHONE_TEXT]; /* the phone's RemoteID: not necessarily digits only */
 };
 
-/* 0, or -1 (CarPlay is not running, or the data is being written: try again); *out is then unchanged.
+/* While CarPlay's picture is on screen, call_state is IDLE: CarPlay shows the call itself.
+ * 0, or -1 (CarPlay is not running, or the data is being written: try again); *out is then unchanged.
  * size: sizeof(*out). Never more than that is written, so fields may be added at the end. */
 int cicplay_phone_get(struct cicplay_phone *out, uint32_t size);
 

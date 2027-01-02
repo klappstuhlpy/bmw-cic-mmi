@@ -72,6 +72,9 @@ int cpl_meta_get_now_playing(struct cpl_now_playing *out);
 /* Milliseconds on the clock of elapsed_stamp_ms (CLOCK_MONOTONIC, wraps). */
 uint32_t cpl_meta_now_ms(void);
 
+/* 1: CarPlay's picture is on screen; cicplay_phone_get then shows no call. */
+void cpl_meta_on_screen(int on);
+
 /* The track position now: elapsed_ms, plus the time since elapsed_stamp_ms
  * while playing, capped at duration_ms when that is known. */
 uint32_t cpl_meta_position_ms(const struct cpl_now_playing *np);

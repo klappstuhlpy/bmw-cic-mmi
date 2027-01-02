@@ -101,6 +101,11 @@ int main(void)
            !strcmp(p.name, "SecretName") && !strcmp(p.number, "5551234"));
     assert(!strstr(g_log, "Secret") && !strstr(g_log, "5551234"));
 
+    cpl_meta_on_screen(1); /* CarPlay shows it itself */
+    assert(get(&p) == 0 && p.call_state == CICPLAY_PHONE_IDLE);
+    cpl_meta_on_screen(0);
+    assert(get(&p) == 0 && p.call_state == CICPLAY_PHONE_ACTIVE);
+
     unsigned char small[12];
     memset(small, 0xAA, sizeof(small)); /* a plugin built with a shorter struct */
     assert(cicplay_phone_get((struct cicplay_phone *)small, 8) == 0 && small[8] == 0xAA && small[11] == 0xAA);

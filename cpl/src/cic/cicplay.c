@@ -2846,6 +2846,7 @@ int cicplay_video_route(int on)
 void cicplay_screen_visible(int visible)
 {
     int v = visible != 0;
+    cpl_meta_on_screen(v); /* also the first one, which g_screen_visible's default would swallow */
     if (v == g_screen_visible)
         return;
     g_screen_visible = v;

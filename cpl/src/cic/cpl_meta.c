@@ -259,12 +259,18 @@ static void link_gone(unsigned links)
     pthread_mutex_unlock(&g_publish);
 }
 
+static volatile int g_on_screen; /* CarPlay shows the call itself: another plugin must not show it over CarPlay */
+
+void cpl_meta_on_screen(int on) { g_on_screen = on; }
+
 int cicplay_phone_get(struct cicplay_phone *out, uint32_t size)
 {
     if (!out || !cicplay_busy() || pthread_mutex_trylock(&g_publish) != 0)
         return -1;
     struct cicplay_phone p = g_phone;
     p.linked = g_linked != 0;
+    if (g_on_screen)
+        p.call_state = CICPLAY_PHONE_IDLE;
     memcpy(out, &p, size < sizeof(p) ? size : sizeof(p));
     pthread_mutex_unlock(&g_publish);
     return 0;
