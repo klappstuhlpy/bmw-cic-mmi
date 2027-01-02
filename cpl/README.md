@@ -95,6 +95,9 @@ Wireless CarPlay needs a USB Wi-Fi + Bluetooth dongle with the Realtek **RTL8821
 T2UB Nano. Other RTL8821CU Wi-Fi + Bluetooth dongles should work but are untested. Dongles with other Realtek chips
 (RTL8811CU, RTL8812BU, RTL8188 and so on) are not supported.
 
+If isaacrivas10's Wi-Fi and Bluetooth apps (bmw-cic-emulator) both run, CarPlay uses them instead of its own driver. The
+Wi-Fi's name and password are then the ones of the Wi-Fi app, and the iPhone is paired in the Bluetooth app.
+
 ## Button remapping (`CPLSET/buttons.txt`)
 
 See [`CPLSET/buttons.txt`](stick/CPLSET/buttons.txt) on the USB stick. Defaults:

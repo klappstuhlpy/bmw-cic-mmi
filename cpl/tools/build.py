@@ -543,11 +543,11 @@ def build_libcicplay(t, b, mbedtls):
     lib = b / 'libcicplay.so'
     # -Bsymbolic: our calls stay inside the library. lwIP's names (sys_init,
     # mem_malloc, netif_add, ...) are not prefixed, and HmiMain or a library it
-    # loaded first could have one of the same name. No -lsocket: every socket
-    # is lwIP's, so the library needs nothing of the OS's network stack.
+    # loaded first could have one of the same name. -lsocket only for the local
+    # sockets of cicwlan and cicbt (wl_sock.c, bt_cicbt.c): the network is lwIP's.
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-shared', '-Wl,-z,defs', '-Wl,-Bsymbolic',
                               '-Wl,-soname,libcicplay.so',
-                              '-o', lib] + objs + ['-lusbdi', '-lm', '-lc'])
+                              '-o', lib] + objs + ['-lusbdi', '-lsocket', '-lm', '-lc'])
     t.run('ntosh-strip', ['--strip-unneeded', lib])
     check_no_imported_sfuncs(lib)
     return lib

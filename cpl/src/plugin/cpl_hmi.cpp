@@ -761,6 +761,8 @@ static void visible_event(int vis) {
 #include "hsct_resolve.h"
 #include "../bt/bt_name.h"
 #include "../bt/bt_phones.h"
+extern "C" int cp_drivers_present(const char* dev);   /* wireless/cp_wireless.h */
+static int phones_elsewhere() { return cp_drivers_present("/dev/shmem"); }   /* in isaacrivas10's Bluetooth app */
 extern "C" {
 #include "../common/cpl_name.h"
 }
@@ -7143,7 +7145,7 @@ static unsigned put_phone(char* t, unsigned n, const bt_phone& p) {
 static void ui_rows(void* a, unsigned m, const char* const* rows, int n) { if (a && g_host.ui_rows) g_host.ui_rows(a, m, rows, n); }
 static void ui_bool(void* a, unsigned m, int on) { if (a && g_host.ui_bool) g_host.ui_bool(a, m, on); }
 static int phones_read() {
-    int all = bt_phones_list(CPL_STATE_DIR, g_ph, CPL_PHONE_ROWS);
+    int all = phones_elsewhere() ? 0 : bt_phones_list(CPL_STATE_DIR, g_ph, CPL_PHONE_ROWS);
     g_ph_n = all < 0 ? 0 : all < CPL_PHONE_ROWS ? all : CPL_PHONE_ROWS;
     return g_ph_n;
 }
@@ -7166,7 +7168,7 @@ static void phones_show(void* app) {
         rows[i] = t[i];
     }
     if (g_ph_n) ui_rows(app, MODEL_PHONE_LIST, rows, g_ph_n);
-    else { t[0][tr_append(t[0], 0, sizeof t[0], CPL_MSG_PHONES_NONE)] = 0; rows[0] = t[0]; ui_rows(app, MODEL_PHONE_LIST, rows, 1); }   /* a row that does nothing */
+    else { t[0][tr_append(t[0], 0, sizeof t[0], phones_elsewhere() ? CPL_MSG_PHONES_DRIVERS : CPL_MSG_PHONES_NONE)] = 0; rows[0] = t[0]; ui_rows(app, MODEL_PHONE_LIST, rows, 1); }   /* a row that does nothing */
 }
 static const bt_phone* phone_chosen() {
     phones_read();
@@ -7204,7 +7206,7 @@ enum { ADD_STEPS, ADD_WAIT, ADD_AGAIN, ADD_BUSY };
 static int g_add = ADD_STEPS;
 static void add_show(void* app) {
     char name[CPL_NAME_MAX], tr[480], t[sizeof tr + CPL_NAME_MAX];
-    const char* f = g_add == ADD_WAIT ? CPL_MSG_ADD_WAIT : g_add == ADD_AGAIN ? CPL_MSG_ADD_AGAIN
+    const char* f = phones_elsewhere() ? CPL_MSG_ADD_DRIVERS : g_add == ADD_WAIT ? CPL_MSG_ADD_WAIT : g_add == ADD_AGAIN ? CPL_MSG_ADD_AGAIN
                   : g_add == ADD_BUSY ? CPL_MSG_ADD_BUSY : CPL_MSG_ADD_STEPS;
     cpl_name_read(CPL_NAME_TXT, CPL_NAME, name, sizeof name);
     tr[tr_append(tr, 0, sizeof tr, f)] = 0;
@@ -7224,6 +7226,7 @@ static void add_open(void* app, int state) {
 }
 static void add_next(void* app) {
     if (g_add == ADD_WAIT || g_add == ADD_AGAIN) { add_show(app); return; }   /* waiting already: Next shows "Waiting" */
+    if (phones_elsewhere()) { add_show(app); return; }
     if (bt_phones_ask(0) != 0) { clog("phones: add, a phone is connected"); g_add = ADD_BUSY; add_show(app); return; }
     clog("phones: add, waiting for the new phone");
     g_add = ADD_WAIT;

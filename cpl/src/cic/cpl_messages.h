@@ -56,6 +56,7 @@
 #define CPL_MSG_PHONE_IS_MAIN " (main)"
 #define CPL_MSG_PHONE_IS_LAST " (last)"
 #define CPL_MSG_PHONES_NONE "No phones yet"
+#define CPL_MSG_PHONES_DRIVERS "See the Bluetooth app"   /* isaacrivas10's driver has the phones */
 #define CPL_MSG_PHONE_CONNECT "Connect"
 #define CPL_MSG_PHONE_CONNECTED "Connected"
 #define CPL_MSG_PHONE_CONNECT_BUSY "Connect: press Disconnect first"
@@ -69,6 +70,7 @@
 #define CPL_MSG_PHONE_KEEP "Cancel"
 /* ---- "Add a phone": the steps before the code. The texts with %s get the car's name as the iPhone lists it. ---- */
 #define CPL_MSG_ADD_STEPS "On the iPhone, turn on Bluetooth and Wi-Fi and open Settings > Bluetooth. If \"%s\" is listed there already, tap it and choose Forget This Device. Then press Next."
+#define CPL_MSG_ADD_DRIVERS "Pair the iPhone in the Bluetooth app. Then press Connect on the CarPlay page."
 #define CPL_MSG_ADD_WAIT "Now tap \"%s\" on the iPhone, under Settings > Bluetooth. The code shows here next."
 #define CPL_MSG_ADD_AGAIN "Not paired. To try again, tap \"%s\" on the iPhone, under Settings > Bluetooth."
 #define CPL_MSG_ADD_BUSY "A phone is connected. Press Disconnect on the CarPlay page, then Next."

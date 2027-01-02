@@ -83,6 +83,8 @@
 #include "net/cp_mdns.h"
 #include "wireless/cp_wireless.h"
 #include "wireless/ap_mlme.h"
+#include "wireless/wl_sock.h"
+#include "bt/bt_cicbt.h"
 
 #define TAG "cicplay"
 
@@ -2339,8 +2341,12 @@ static void *worker(void *arg)
         struct rtl_usb *wlan_usb = NULL;
         struct bt_hci_usb *bt_usb = NULL;
         status(CPL_MSG_WL_STARTING);
-        rtl_qnx = cp_rtl_qnx_open(mono_ms() + 15000, cicplay_stopping, &wlan_usb, &bt_usb);
-        if (!rtl_qnx || !wlan_usb) {
+        /* Both of isaacrivas10's drivers run: they have the dongle, and this session is their client. */
+        int drivers = cp_drivers_wait(CP_DRIVERS_DEV, CP_DRIVERS_APPS, 30000, cicplay_stopping);
+        LOGI(TAG, "wireless over %s", drivers ? "cicwlan and cicbt" : "our own driver");
+        if (!drivers)
+            rtl_qnx = cp_rtl_qnx_open(mono_ms() + 15000, cicplay_stopping, &wlan_usb, &bt_usb);
+        if (!drivers && (!rtl_qnx || !wlan_usb)) {
             if (!cicplay_stopping()) {   /* as below: the open ends early on a stop */
                 snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_WL_DONGLE);
                 status(CPL_MSG_WL_USB_ERROR);
@@ -2348,7 +2354,7 @@ static void *worker(void *arg)
             end = CICPLAY_END_OPEN_FAILED;
             goto stop;
         }
-        if (!bt_usb) { /* the phone gets the Wi-Fi's name and password over Bluetooth: without it nothing connects */
+        if (!drivers && !bt_usb) { /* the phone gets the Wi-Fi's name and password over Bluetooth, else nothing connects */
             snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_WL_BT);
             status(CPL_MSG_WL_USB_ERROR);
             end = CICPLAY_END_OPEN_FAILED;
@@ -2380,7 +2386,8 @@ static void *worker(void *arg)
         struct cp_mdns_extra mirror_mdns[2];
         wlcfg.mdns_extra_count = mirror_start(&s, &ac, mirror_mdns);
         wlcfg.mdns_extra = mirror_mdns;
-        wireless_ctx = cp_wireless_start(wlan_usb, bt_usb, &wlcfg);
+        wireless_ctx = drivers ? cp_wireless_start_drivers(&wlcfg, WL_SOCK_PATH, BT_CICBT_PATH, WL_CONF_PATH)
+                               : cp_wireless_start(wlan_usb, bt_usb, &wlcfg);
         if (!wireless_ctx) {
             if (!cicplay_stopping()) {   /* a stop is no failure: no error text, the end says "stopped" */
                 snprintf(g_result, sizeof(g_result), CPL_MSG_RESULT_WL_FAILED,
@@ -2460,7 +2467,8 @@ static void *worker(void *arg)
         /* The dongle's RX has ended: nothing comes from the phone any more, and with screen mirroring no timeout would
            end the session. It ends now, also while waiting for the phone. */
         if (wireless && wireless_ctx && cp_wireless_dongle_gone(wireless_ctx)) {
-            int unplugged = cp_rtl_qnx_gone();
+            /* Over the drivers the dongle is not ours: io-usb says whether it is still there. */
+            int unplugged = rtl_qnx ? cp_rtl_qnx_gone() : !cp_rtl_qnx_probe(400);
             LOGE(TAG, "[cicplay.wl.gone] the Wi-Fi dongle %s: the session ends now",
                  unplugged ? "was unplugged" : "stopped answering (its USB failed)");
             const char *why = unplugged ? CPL_MSG_RESULT_WL_UNPLUGGED : CPL_MSG_RESULT_WL_DONGLE;
@@ -2502,8 +2510,8 @@ static void *worker(void *arg)
                 wic.channel = cp_wireless_channel(wireless_ctx);
                 wic.security = IAP2_WIFI_WPA_WPA2;
                 wic.bssid = cp_wireless_bssid(wireless_ctx);
-                wic.ip_addresses[0] = cp_wireless_ipv4(wireless_ctx);
-                wic.ip_address_count = 1;
+                if (cp_wireless_ipv4(wireless_ctx)[0]) /* none over the drivers: IPv6 only */
+                    wic.ip_addresses[wic.ip_address_count++] = cp_wireless_ipv4(wireless_ctx);
                 if (cp_wireless_ipv6(wireless_ctx)[0])
                     wic.ip_addresses[wic.ip_address_count++] = cp_wireless_ipv6(wireless_ctx);
                 wic.airplay_port = airplay_port(airplay);
@@ -2639,8 +2647,12 @@ stop:
         g_wireless_mode = 0;
         g_bt_peer[0] = '\0';
         pthread_mutex_unlock(&g_lock);
-        if (wireless_ctx)
+        if (wireless_ctx) {
             cp_wireless_stop(wireless_ctx);
+            pthread_mutex_lock(&g_lock);
+            g_pending_bt_stream = NULL; /* one that came during the stop went with it */
+            pthread_mutex_unlock(&g_lock);
+        }
         if (rtl_qnx)
             cp_rtl_qnx_close(rtl_qnx);
     } else {
