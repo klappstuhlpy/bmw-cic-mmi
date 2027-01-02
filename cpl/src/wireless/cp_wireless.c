@@ -740,6 +740,8 @@ static void *rx_thread_main(void *arg)
  * sta_idle_timeout_ms. Only once it was on AirPlay, which is never silent: a phone that is merely idle sends no IPv6. */
 #define SOCK_SILENT_MS 15000u
 #define DONGLE_AWAY_MS 10000u
+/* cicwlan answers nobody while it starts the radio: 31-35 s in the emulator, not measured in the car. */
+#define SOCK_ANSWER_MS 90000
 
 static int port_in(const uint16_t *p, int n, uint16_t port)
 {
@@ -1234,6 +1236,7 @@ struct cp_wireless *cp_wireless_start_drivers(const struct cp_wireless_cfg *cfg,
 {
     struct cp_wireless *w = calloc(1, sizeof(*w));
     uint8_t want[16], is[16];
+    uint64_t end = mono_ms() + SOCK_ANSWER_MS;
     int channel;
     g_failed = "start";
     if (!w)
@@ -1251,11 +1254,12 @@ struct cp_wireless *cp_wireless_start_drivers(const struct cp_wireless_cfg *cfg,
     mbedtls_ctr_drbg_init(&w->drbg);
 
     g_failed = "Wi-Fi driver";
-    w->sock = wl_sock_open(wifi, w->bssid, want);
-    for (int i = 0; i < 3 && w->sock < 0 && !start_cancelled(w); i++) { /* it may not have seen the last session's end */
+    w->sock = wl_sock_open(wifi, w->bssid, want, SOCK_ANSWER_MS, cfg->cancelled);
+    /* It may not have seen the last session's end. */
+    for (int i = 0; i < 3 && w->sock < 0 && mono_ms() < end && !start_cancelled(w); i++) {
         struct timespec second = {1, 0};
         nanosleep(&second, NULL);
-        w->sock = wl_sock_open(wifi, w->bssid, want);
+        w->sock = wl_sock_open(wifi, w->bssid, want, (int)(end - mono_ms()), cfg->cancelled);
     }
     if (w->sock < 0)
         goto fail;

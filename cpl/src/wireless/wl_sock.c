@@ -58,7 +58,7 @@ int wl_sock_there(const char *dir, const char *name)
     return ok;
 }
 
-int wl_sock_open(const char *path, uint8_t mac[6], uint8_t ipv6[16])
+int wl_sock_open(const char *path, uint8_t mac[6], uint8_t ipv6[16], int wait_ms, int (*cancelled)(void))
 {
     struct sockaddr_un a;
     struct timeval hung = {5, 0};
@@ -76,6 +76,10 @@ int wl_sock_open(const char *path, uint8_t mac[6], uint8_t ipv6[16])
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &hung, sizeof(hung)); /* a driver that hangs does not hold up our stop */
     if (fd >= FD_SETSIZE || connect(fd, (struct sockaddr *)&a, sizeof(a)) != 0 ||
         wl_sock_write(fd, (const uint8_t *)"frames ipv6\n", 12) != 0)
+        goto fail;
+    while ((i = readable(fd, 250)) == 0 && (wait_ms -= 250) > 0 && !(cancelled && cancelled()))
+        ;
+    if (i <= 0)
         goto fail;
     /* One byte at a time: what follows the line is records already. */
     while (n + 1 < sizeof(t) && readable(fd, 2000) > 0 && read(fd, t + n, 1) == 1 && t[n] != '\n')

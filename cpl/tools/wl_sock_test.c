@@ -68,8 +68,8 @@ int main(void)
     assert(bind(listener, (struct sockaddr *)&a, sizeof(a)) == 0 && listen(listener, 2) == 0);
     assert(pthread_create(&th, NULL, driver, NULL) == 0);
 
-    assert(wl_sock_open("/tmp/nobody-there", mac, ip) < 0);
-    fd = wl_sock_open(PATH, mac, ip);
+    assert(wl_sock_open("/tmp/nobody-there", mac, ip, 2000, NULL) < 0);
+    fd = wl_sock_open(PATH, mac, ip, 2000, NULL);
     assert(fd >= 0 && !memcmp(mac, "\xf4\xf2\x6d\x01\x02\x03", 6));
     assert(!memcmp(ip, "\xfe\x80\0\0\0\0\0\0\xf6\xf2\x6d\xff\xfe\x01\x02\x03", 16));
     assert(wl_sock_fill(fd, &rx, 1000) == 1 && wl_sock_next(&rx, &rec, &len) == 1 && rec[0] == 'J' && len == 7);
@@ -79,9 +79,9 @@ int main(void)
     assert(wl_sock_record(o, 'O', "\x1b\x58", 2) == 5 && wl_sock_write(fd, o, 5) == 0);
     assert(wl_sock_fill(fd, &rx, 1000) == 1 && wl_sock_next(&rx, &rec, &len) == -1);
     close(fd);
-    assert(wl_sock_open(PATH, mac, ip) < 0);
+    assert(wl_sock_open(PATH, mac, ip, 2000, NULL) < 0);
     /* Its socket is full: the write gives up instead of waiting for ever, and the reader sees the end. */
-    fd = wl_sock_open(PATH, mac, ip);
+    fd = wl_sock_open(PATH, mac, ip, 2000, NULL);
     assert(fd >= 0);
     while (wl_sock_write(fd, big, sizeof(big)) == 0)
         ;
@@ -90,6 +90,7 @@ int main(void)
     hung = 1;
     close(fd);
     pthread_join(th, NULL);
+    assert(wl_sock_open(PATH, mac, ip, 500, NULL) < 0); /* it takes the connection and never answers */
     unlink(PATH);
 
     assert((f = fopen(PATH, "w")) != NULL);

@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "airplay/ap_net.h"
@@ -123,10 +124,12 @@ static void segment(int port, unsigned seq, unsigned ack, int flags)
 
 static void *driver(void *arg)
 {
-    int l = *(int *)arg, fd = accept(l, NULL, NULL);
+    int l = *(int *)arg, fd;
     uint8_t b[16];
     pthread_t th;
     static const char ok[] = "ok f4:f2:6d:01:02:03 fe80::f6f2:6dff:fe01:203\n";
+    sleep(13); /* it starts the radio: 31-35 s in the emulator, and nobody is answered meanwhile */
+    fd = accept(l, NULL, NULL);
     assert(all(fd, b, 12) == 0 && !memcmp(b, "frames ipv6\n", 12));
     assert(write(fd, ok, sizeof(ok) - 1) == sizeof(ok) - 1);
     assert(write(fd, "\0\7J\2\0\0\0\0\7", 9) == 9);
@@ -212,6 +215,28 @@ static void selection(void)
     assert(cp_drivers_dongle_away(&since, 0, 22000));
 }
 
+static volatile int stop_now;
+static int stopped(void) { return stop_now; }
+static void *stopper(void *unused) { (void)unused; sleep(1); stop_now = 1; return NULL; }
+
+/* A stop while the driver starts its radio does not wait for it. */
+static void stop_while_waiting(void)
+{
+    struct cp_wireless_cfg cfg;
+    struct timespec a, b;
+    pthread_t th;
+    int l = door("wifi");
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.cancelled = stopped;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    pthread_create(&th, NULL, stopper, NULL);
+    assert(!cp_wireless_start_drivers(&cfg, DIR "/wifi", NULL, DIR "/none"));
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    assert((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 1600);
+    pthread_join(th, NULL);
+    close(l);
+}
+
 int main(int argc, char **argv)
 {
     struct sockaddr_un a = {.sun_family = AF_UNIX, .sun_path = DIR "/sock"};
@@ -294,6 +319,8 @@ int main(int argc, char **argv)
     }
     cp_wireless_stop(w);
     ap_net_close(tcp);
+    if (argc < 3)
+        stop_while_waiting();
     if (argc < 3)
         assert(system("rm -rf " DIR) == 0);
     puts("drivers: ok");

@@ -17,8 +17,9 @@
 
 /* 1: a program answers at the socket dir/name. Its file alone says little: one that was killed leaves it. Never waits. */
 int wl_sock_there(const char *dir, const char *name);
-/* Asks for IPv6. The socket, and the only hardware and IPv6 address this side may use; -1: no driver, or it refuses. */
-int wl_sock_open(const char *path, uint8_t mac[6], uint8_t ipv6[16]);
+/* Asks for IPv6. The socket, and the only hardware and IPv6 address this side may use; -1: no driver, or it refuses, or
+ * no answer for wait_ms: it answers nobody while it starts the radio. cancelled (may be NULL) ends the wait early. */
+int wl_sock_open(const char *path, uint8_t mac[6], uint8_t ipv6[16], int wait_ms, int (*cancelled)(void));
 /* Writes all of it; 0, or -1: the driver went, or read nothing for 5 s, and the socket is over. */
 int wl_sock_write(int fd, const uint8_t *p, size_t len);
 /* One record into out (len + 3 bytes): kind 'F' a frame, 'O' / 'C' a port (2 bytes, high byte first). Its size. */
