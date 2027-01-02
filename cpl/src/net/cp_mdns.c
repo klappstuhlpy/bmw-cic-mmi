@@ -772,11 +772,10 @@ struct cp_mdns *cp_mdns_start(struct netif *netif, const struct cp_mdns_cfg *cfg
     udp_recv(m->pcb, mdns_recv, m);
     UNLOCK_TCPIP_CORE();
 
-    LOGI(TAG, "mDNS responder up: '%s'._airplay._tcp.local. (%s.local:%u)", m->cfg.instance_name,
-         m->cfg.hostname, (unsigned)m->cfg.port);
+    LOGI(TAG, "mDNS responder up: _airplay._tcp.local. (port %u)", (unsigned)m->cfg.port); /* the name may be the Wi-Fi's */
     for (int i = 0; i < m->cfg.extra_count; i++)
-        LOGI(TAG, "mDNS also: '%s'.%s._tcp.local. (port %u, TXT %u bytes)", m->cfg.extra[i].instance,
-             m->cfg.extra[i].service, (unsigned)m->cfg.extra[i].port, (unsigned)m->cfg.extra[i].txt_len);
+        LOGI(TAG, "mDNS also: %s._tcp.local. (port %u, TXT %u bytes)", m->cfg.extra[i].service,
+             (unsigned)m->cfg.extra[i].port, (unsigned)m->cfg.extra[i].txt_len);
     cp_mdns_announce(m);
     return m;
 }

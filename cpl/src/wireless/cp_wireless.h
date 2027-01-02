@@ -53,6 +53,19 @@ struct cp_wireless_cfg {
  * them after cp_wireless_stop). bt_usb may be NULL to run WLAN SoftAP alone. */
 struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_usb *bt_usb,
                                       const struct cp_wireless_cfg *cfg);
+/* Whether isaacrivas10's drivers run: both sockets are in dev (CP_DRIVERS_DEV). */
+#define CP_DRIVERS_DEV "/dev/shmem"
+#define CP_DRIVERS_APPS "/mnt/hbuser/cicapps"
+int cp_drivers_present(const char *dev);
+/* The same for a session about to start: if both apps are switched on to start at boot (their BOOT and DISABLE files
+ * under cicapps), it waits up to wait_ms for them first. Else the session takes the dongle before they can. */
+int cp_drivers_wait(const char *dev, const char *cicapps, int wait_ms, int (*cancelled)(void));
+
+/* The same over isaacrivas10's drivers, which own the dongle then: cicwlan's socket for the Wi-Fi (IPv6 only), cicbt's
+ * for iAP2 (NULL: none, for tests), and the network's name and password from cicwlan's settings file. Of cfg, name,
+ * fw_dir, state_dir, channel and bw_mhz are not used. */
+struct cp_wireless *cp_wireless_start_drivers(const struct cp_wireless_cfg *cfg, const char *wifi, const char *bluetooth,
+                                              const char *wifi_conf);
 void cp_wireless_stop(struct cp_wireless *w);
 /* After cp_wireless_start returned NULL: the step it failed at, e.g. "Wi-Fi firmware load", for the screen
  * ("cancelled" if cfg.cancelled said so). */

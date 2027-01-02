@@ -13,19 +13,23 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
 
+#include "bt/bt_cicbt.h"
 #include "bt/bt_stack.h"
 #include "cp_log.h"
 #include "net/cp_ctrl.h"
 #include "net/cp_dhcpd.h"
 #include "net/cp_mdns.h"
+#include "net/cp_net.h"
 #include "net/cp_net_eth.h"
 #include "wireless/ap_mlme.h"
 #include "wireless/ap_wpa2.h"
 #include "wireless/rtl8821c.h"
+#include "wireless/wl_sock.h"
 
 #define TAG "wireless"
 
@@ -100,7 +104,7 @@ struct cp_wireless {
     struct bt_hci_usb *bt_usb;
 
     char ssid[33];
-    char passphrase[32];
+    char passphrase[64];
     uint8_t bssid[6];
     uint8_t channel;
     uint8_t bw_mhz;
@@ -114,6 +118,15 @@ struct cp_wireless {
     struct cp_mdns *mdns;
     struct cp_ctrl *ctrl;
     struct bt_stack *bt;
+
+    /* The other transport (cp_wireless_start_drivers): cicwlan's socket in place of the radio, cicbt's in place of bt. */
+    int sock; /* -1: our own driver */
+    struct bt_cicbt *cicbt;
+    pthread_mutex_t sock_lock; /* one record, or one batch of them, at a time */
+    uint16_t ports[WL_SOCK_PORTS]; /* as the driver was told */
+    int nports;
+    int stas; /* devices on its Wi-Fi */
+    uint8_t *sock_out; /* WL_SOCK_OUT: tx_thread_main's batch */
     uint8_t shut_out[AP_SHUT_OUT_MAX][6]; /* as last given to mlme */
     int shut_out_n;
 
@@ -466,7 +479,11 @@ static void cb_ctrl_found(void *user, const struct cp_mdns_ctrl *ctrl)
 
 static void cb_ctrl_browse(void *user) { cp_mdns_browse_ctrl(((struct cp_wireless *)user)->mdns); }
 
-static int cb_has_address(void *user) { return cp_dhcpd_leased(((struct cp_wireless *)user)->dhcpd); }
+static int cb_has_address(void *user)
+{
+    struct cp_wireless *w = user;
+    return w->dhcpd ? cp_dhcpd_leased(w->dhcpd) : 1; /* IPv6 only: the phone makes its own */
+}
 
 static int cb_came(void *user)
 {
@@ -509,6 +526,14 @@ static int net_tx_cb(void *user, const uint8_t *frame, size_t len)
     return 0;
 }
 
+static int sock_write(struct cp_wireless *w, const uint8_t *p, size_t len)
+{
+    pthread_mutex_lock(&w->sock_lock);
+    int rc = wl_sock_write(w->sock, p, len);
+    pthread_mutex_unlock(&w->sock_lock);
+    return rc;
+}
+
 static void *tx_thread_main(void *arg)
 {
     struct cp_wireless *w = arg;
@@ -525,12 +550,22 @@ static void *tx_thread_main(void *arg)
         unsigned n = w->tx_count > 16u ? 16u : w->tx_count;
         pthread_mutex_unlock(&w->tx_lock);
 
-        pthread_mutex_lock(&w->rtl_lock);
-        for (unsigned i = 0; i < n; i++) {
-            const struct tx_item *slot = &w->txq[(head + i) % TX_QUEUE_SLOTS];
-            (void)ap_mlme_tx_eth(&w->mlme, slot->data, slot->len);
+        if (w->sock >= 0) {
+            size_t len = 0;
+            for (unsigned i = 0; i < n; i++) {
+                const struct tx_item *slot = &w->txq[(head + i) % TX_QUEUE_SLOTS];
+                if (slot->len <= WL_SOCK_FRAME_MAX && slot->data[12] == 0x86u && slot->data[13] == 0xddu)
+                    len += wl_sock_record(w->sock_out + len, 'F', slot->data, slot->len); /* it takes nothing but IPv6 */
+            }
+            (void)sock_write(w, w->sock_out, len); /* a driver that went: sock_rx_main sees it */
+        } else {
+            pthread_mutex_lock(&w->rtl_lock);
+            for (unsigned i = 0; i < n; i++) {
+                const struct tx_item *slot = &w->txq[(head + i) % TX_QUEUE_SLOTS];
+                (void)ap_mlme_tx_eth(&w->mlme, slot->data, slot->len);
+            }
+            pthread_mutex_unlock(&w->rtl_lock);
         }
-        pthread_mutex_unlock(&w->rtl_lock);
 
         pthread_mutex_lock(&w->tx_lock);
         w->tx_head = (head + n) % TX_QUEUE_SLOTS;
@@ -699,6 +734,110 @@ static void *rx_thread_main(void *arg)
     return NULL;
 }
 
+/* ---- the other transport: isaacrivas10's drivers ---- */
+
+/* cicwlan does not notice a phone that just goes away, so nothing from it for this long means it has left, as ap_mlme's
+ * sta_idle_timeout_ms. Only once it was on AirPlay, which is never silent: a phone that is merely idle sends no IPv6. */
+#define SOCK_SILENT_MS 15000u
+
+static int port_in(const uint16_t *p, int n, uint16_t port)
+{
+    while (n-- > 0)
+        if (p[n] == port)
+            return 1;
+    return 0;
+}
+
+/* Tells cicwlan which ports are open now (cp_net_on_ports: one call at a time). Before the phone hears of a new port,
+ * since the answer that names it is sent later. */
+static void sock_ports(void *user)
+{
+    struct cp_wireless *w = user;
+    uint16_t now[WL_SOCK_PORTS];
+    uint8_t rec[8], p[2];
+    int n = cp_net_eth_ports(now, WL_SOCK_PORTS);
+    for (int pass = 0; pass < 2; pass++) { /* close first: it takes 32 at most */
+        const uint16_t *from = pass ? now : w->ports, *other = pass ? w->ports : now;
+        for (int i = 0; i < (pass ? n : w->nports); i++) {
+            if (port_in(other, pass ? w->nports : n, from[i]))
+                continue;
+            p[0] = (uint8_t)(from[i] >> 8);
+            p[1] = (uint8_t)from[i];
+            (void)sock_write(w, rec, wl_sock_record(rec, pass ? 'O' : 'C', p, 2));
+        }
+    }
+    memcpy(w->ports, now, sizeof(now));
+    w->nports = n;
+}
+
+static void *sock_rx_main(void *arg)
+{
+    struct cp_wireless *w = arg;
+    struct wl_sock_rx *rx = calloc(1, sizeof(*rx));
+    const uint8_t *ptrs[RX_BATCH_SLOTS], *rec;
+    size_t lens[RX_BATCH_SLOTS], len;
+    uint64_t ack_since = 0, heard = 0;
+    uint8_t phone[6] = {0}; /* whose AirPlay it is: who last sent something to us alone */
+    int got = rx ? 0 : -1, whole = 0, on_air = 0;
+    wireless_raise_prio("rx");
+    while (!w->stop && got >= 0 && whole >= 0) {
+        size_t n = 0;
+        int held = cp_net_eth_acks_held(w->net), spoke = 0;
+        uint64_t now;
+        got = wl_sock_fill(w->sock, rx, held ? (int)ACK_QUIET_MS : 250);
+        while (got > 0 && (whole = wl_sock_next(rx, &rec, &len)) > 0) {
+            if (rec[0] == 'F') {
+                if (len > 14 && !(rec[1] & 1u)) { /* not mDNS, which another device sends too */
+                    memcpy(phone, rec + 7, 6);
+                    spoke = 1;
+                }
+                ptrs[n] = rec + 1;
+                lens[n++] = len - 1;
+                if (n == RX_BATCH_SLOTS) {
+                    cp_net_eth_rx_batch(w->net, ptrs, lens, n);
+                    n = 0;
+                }
+            } else if (rec[0] == 'J' && len == 7) {
+                w->stas++;
+                cb_sta_authorized(w, rec + 1);
+            } else if (rec[0] == 'L' && len == 7) {
+                int ours = memcmp(rec + 1, phone, 6) == 0;
+                w->stas -= w->stas > 0;
+                on_air = on_air && !ours;
+                if (ours || w->stas == 0) /* others may be there: Android Auto's phone */
+                    cb_sta_disconnected(w, rec + 1, AP_STA_GONE_BY_STA);
+            } else if (rec[0] == 'O' && len == 4 && !rec[3]) {
+                LOGE(TAG, "cicwlan does not open port %u", (unsigned)rec[1] << 8 | rec[2]);
+            }
+        }
+        cp_net_eth_rx_batch(w->net, ptrs, lens, n);
+        now = mono_ms();
+        if (spoke)
+            heard = now;
+        if (spoke && cb_came(w))
+            on_air = 1;
+        if (on_air && now - heard >= SOCK_SILENT_MS) {
+            on_air = 0;
+            LOGW(TAG, "nothing from the iPhone for %u s: it has left", SOCK_SILENT_MS / 1000u);
+            cb_sta_disconnected(w, phone, AP_STA_GONE_IDLE);
+        }
+        if (!cp_net_eth_acks_held(w->net)) {
+            ack_since = 0;
+        } else if (got == 0 || (ack_since && now - ack_since >= ACK_QUIET_MS)) { /* as rx_thread_main */
+            cp_net_eth_flush_acks(w->net);
+            ack_since = 0;
+        } else if (!ack_since) {
+            ack_since = now;
+        }
+    }
+    if (!w->stop) {
+        LOGW(TAG, "cicwlan went: its socket is closed");
+        w->rx_ended = 1;
+    }
+    free(rx);
+    return NULL;
+}
+
 static void on_bt_rfcomm_ready(void *user, struct cp_stream *stream, const char *peer_mac)
 {
     struct cp_wireless *w = user;
@@ -828,9 +967,100 @@ static void helper_join(pthread_t t, int *running)
 
 static int start_cancelled(const struct cp_wireless *w) { return w->cfg.cancelled && w->cfg.cancelled(); }
 
+static int there(const char *dir, const char *name)
+{
+    char p[200];
+    snprintf(p, sizeof(p), "%s/%s", dir, name);
+    return access(p, F_OK) == 0;
+}
+
+int cp_drivers_present(const char *dev) { return there(dev, "wifi") && there(dev, "bluetooth"); }
+
+int cp_drivers_wait(const char *dev, const char *cicapps, int wait_ms, int (*cancelled)(void))
+{
+    struct timespec ts = {0, 250000000L};
+    uint64_t end = mono_ms() + (uint64_t)wait_ms;
+    int boot = there(cicapps, "apps/wifi/BOOT") && there(cicapps, "apps/bt/BOOT") && !there(cicapps, "DISABLE") &&
+               !there(cicapps, "apps/wifi/DISABLE") && !there(cicapps, "apps/bt/DISABLE");
+    if (boot && !cp_drivers_present(dev))
+        LOGI(TAG, "isaacrivas10's drivers start at boot and are not there yet: waiting");
+    while (boot && !cp_drivers_present(dev) && mono_ms() < end && !(cancelled && cancelled()))
+        nanosleep(&ts, NULL);
+    return cp_drivers_present(dev);
+}
+
 static const char *g_failed = ""; /* the step the last cp_wireless_start failed at */
 
 const char *cp_wireless_failed_step(void) { return g_failed; }
+
+/* The lwIP interface on w->bssid, DHCPv4 (only with ipv4), mDNS and cp_ctrl; their frames leave through net_tx_cb. */
+static int net_up(struct cp_wireless *w, int ipv4)
+{
+    struct cp_net_eth_cfg ncfg;
+    memset(&ncfg, 0, sizeof(ncfg));
+    memcpy(ncfg.mac, w->bssid, 6);
+    if (ipv4) {
+        static const uint8_t addr[4] = {192, 168, 50, 1}, mask[4] = {255, 255, 255, 0};
+        memcpy(ncfg.ipv4, addr, 4);
+        memcpy(ncfg.netmask, mask, 4);
+    }
+    ncfg.mtu = 1500;
+    ncfg.tx = net_tx_cb;
+    ncfg.tx_user = w;
+    w->net = cp_net_eth_start(&ncfg);
+    if (!w->net)
+        return -1;
+
+    /* 4. Start DHCPv4 server & mDNS responder. */
+    struct cp_dhcpd_cfg dcfg = {
+        .server_ip = {192, 168, 50, 1},
+        .client_ip = {192, 168, 50, 2},
+        .netmask = {255, 255, 255, 0},
+        .lease_sec = 86400,
+    };
+    if (ipv4)
+        w->dhcpd = cp_dhcpd_start(cp_net_eth_netif(w->net), &dcfg);
+
+    struct cp_mdns_cfg mdcfg;
+    memset(&mdcfg, 0, sizeof(mdcfg));
+    snprintf(mdcfg.instance_name, sizeof(mdcfg.instance_name), "%s", w->ssid);
+    mdcfg.port = (uint16_t)(w->cfg.airplay_port ? w->cfg.airplay_port : 7000);
+    memcpy(mdcfg.ipv4, ncfg.ipv4, 4);
+    mdcfg.has_ipv4 = ipv4;
+    cp_net_eth_ipv6(w->net, mdcfg.ipv6);
+    mdcfg.has_ipv6 = 1;
+    if (w->cfg.device_id)
+        snprintf(mdcfg.deviceid, sizeof(mdcfg.deviceid), "%s", w->cfg.device_id);
+    mdcfg.features = w->cfg.features;
+    mdcfg.flags = 0x04;
+    snprintf(mdcfg.model, sizeof(mdcfg.model), "CIC HIGH");
+    if (w->cfg.source_version)
+        snprintf(mdcfg.srcvers, sizeof(mdcfg.srcvers), "%s", w->cfg.source_version);
+    if (w->cfg.pairing_id)
+        snprintf(mdcfg.pi, sizeof(mdcfg.pi), "%s", w->cfg.pairing_id);
+    if (w->cfg.public_key_hex)
+        snprintf(mdcfg.pk, sizeof(mdcfg.pk), "%s", w->cfg.public_key_hex);
+    mdcfg.on_ctrl = cb_ctrl_found;
+    mdcfg.user = w;
+    for (int i = 0; i < w->cfg.mdns_extra_count && i < CP_MDNS_EXTRA_MAX; i++)
+        mdcfg.extra[mdcfg.extra_count++] = w->cfg.mdns_extra[i];
+    w->mdns = cp_mdns_start(cp_net_eth_netif(w->net), &mdcfg);
+
+    struct cp_ctrl_cfg ccfg;
+    memset(&ccfg, 0, sizeof(ccfg));
+    ccfg.device_id = w->cfg.device_id;
+    ccfg.source_version = w->cfg.source_version;
+    ccfg.browse = cb_ctrl_browse;
+    ccfg.has_address = cb_has_address;
+    ccfg.came = cb_came;
+    ccfg.on_progress = cb_progress;
+    ccfg.unpublished = cb_ctrl_unpublished;
+    ccfg.user = w;
+    w->ctrl = cp_ctrl_start(&ccfg);
+    if ((ipv4 && !w->dhcpd) || !w->mdns || !w->ctrl) /* the phone could join and nothing more */
+        return -1;
+    return 0;
+}
 
 struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_usb *bt_usb,
                                       const struct cp_wireless_cfg *cfg)
@@ -843,6 +1073,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     if (!w)
         return NULL;
     w->cfg = *cfg;
+    w->sock = -1;
     w->wlan_usb = wlan_usb;
     w->bt_usb = bt_usb;
     w->channel = cfg->channel ? cfg->channel : 36u;
@@ -854,6 +1085,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     pthread_mutex_init(&w->snd_lock, NULL);
     pthread_cond_init(&w->snd_cond, NULL);
     pthread_mutex_init(&w->psk_lock, NULL);
+    pthread_mutex_init(&w->sock_lock, NULL);
 
     mbedtls_entropy_init(&w->entropy);
     mbedtls_ctr_drbg_init(&w->drbg);
@@ -944,70 +1176,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
         goto fail;
     w->tx_running = 1;
 
-    struct cp_net_eth_cfg ncfg;
-    memset(&ncfg, 0, sizeof(ncfg));
-    memcpy(ncfg.mac, w->bssid, 6);
-    ncfg.ipv4[0] = 192;
-    ncfg.ipv4[1] = 168;
-    ncfg.ipv4[2] = 50;
-    ncfg.ipv4[3] = 1;
-    ncfg.netmask[0] = 255;
-    ncfg.netmask[1] = 255;
-    ncfg.netmask[2] = 255;
-    ncfg.netmask[3] = 0;
-    ncfg.mtu = 1500;
-    ncfg.tx = net_tx_cb;
-    ncfg.tx_user = w;
-    w->net = cp_net_eth_start(&ncfg);
-    if (!w->net)
-        goto fail;
-
-    /* 4. Start DHCPv4 server & mDNS responder. */
-    struct cp_dhcpd_cfg dcfg = {
-        .server_ip = {192, 168, 50, 1},
-        .client_ip = {192, 168, 50, 2},
-        .netmask = {255, 255, 255, 0},
-        .lease_sec = 86400,
-    };
-    w->dhcpd = cp_dhcpd_start(cp_net_eth_netif(w->net), &dcfg);
-
-    struct cp_mdns_cfg mdcfg;
-    memset(&mdcfg, 0, sizeof(mdcfg));
-    snprintf(mdcfg.instance_name, sizeof(mdcfg.instance_name), "%s", w->ssid);
-    mdcfg.port = (uint16_t)(cfg->airplay_port ? cfg->airplay_port : 7000);
-    memcpy(mdcfg.ipv4, ncfg.ipv4, 4);
-    mdcfg.has_ipv4 = 1;
-    cp_net_eth_ipv6(w->net, mdcfg.ipv6);
-    mdcfg.has_ipv6 = 1;
-    if (cfg->device_id)
-        snprintf(mdcfg.deviceid, sizeof(mdcfg.deviceid), "%s", cfg->device_id);
-    mdcfg.features = cfg->features;
-    mdcfg.flags = 0x04;
-    snprintf(mdcfg.model, sizeof(mdcfg.model), "CIC HIGH");
-    if (cfg->source_version)
-        snprintf(mdcfg.srcvers, sizeof(mdcfg.srcvers), "%s", cfg->source_version);
-    if (cfg->pairing_id)
-        snprintf(mdcfg.pi, sizeof(mdcfg.pi), "%s", cfg->pairing_id);
-    if (cfg->public_key_hex)
-        snprintf(mdcfg.pk, sizeof(mdcfg.pk), "%s", cfg->public_key_hex);
-    mdcfg.on_ctrl = cb_ctrl_found;
-    mdcfg.user = w;
-    for (int i = 0; i < cfg->mdns_extra_count && i < CP_MDNS_EXTRA_MAX; i++)
-        mdcfg.extra[mdcfg.extra_count++] = cfg->mdns_extra[i];
-    w->mdns = cp_mdns_start(cp_net_eth_netif(w->net), &mdcfg);
-
-    struct cp_ctrl_cfg ccfg;
-    memset(&ccfg, 0, sizeof(ccfg));
-    ccfg.device_id = cfg->device_id;
-    ccfg.source_version = cfg->source_version;
-    ccfg.browse = cb_ctrl_browse;
-    ccfg.has_address = cb_has_address;
-    ccfg.came = cb_came;
-    ccfg.on_progress = cb_progress;
-    ccfg.unpublished = cb_ctrl_unpublished;
-    ccfg.user = w;
-    w->ctrl = cp_ctrl_start(&ccfg);
-    if (!w->dhcpd || !w->mdns || !w->ctrl) /* the phone could join and nothing more */
+    if (net_up(w, 1) != 0)
         goto fail;
 
     /* 5. Start WLAN RX thread. */
@@ -1044,6 +1213,85 @@ fail:
     return NULL;
 }
 
+struct cp_wireless *cp_wireless_start_drivers(const struct cp_wireless_cfg *cfg, const char *wifi, const char *bluetooth,
+                                              const char *wifi_conf)
+{
+    struct cp_wireless *w = calloc(1, sizeof(*w));
+    uint8_t want[16], is[16];
+    int channel;
+    g_failed = "start";
+    if (!w)
+        return NULL;
+    w->cfg = *cfg;
+    w->bw_mhz = 20;
+    pthread_mutex_init(&w->rtl_lock, NULL);
+    pthread_mutex_init(&w->tx_lock, NULL);
+    pthread_cond_init(&w->tx_cond, NULL);
+    pthread_mutex_init(&w->snd_lock, NULL);
+    pthread_cond_init(&w->snd_cond, NULL);
+    pthread_mutex_init(&w->psk_lock, NULL);
+    pthread_mutex_init(&w->sock_lock, NULL);
+    mbedtls_entropy_init(&w->entropy);
+    mbedtls_ctr_drbg_init(&w->drbg);
+
+    g_failed = "Wi-Fi driver";
+    w->sock = wl_sock_open(wifi, w->bssid, want);
+    for (int i = 0; i < 3 && w->sock < 0 && !start_cancelled(w); i++) { /* it may not have seen the last session's end */
+        struct timespec second = {1, 0};
+        nanosleep(&second, NULL);
+        w->sock = wl_sock_open(wifi, w->bssid, want);
+    }
+    if (w->sock < 0)
+        goto fail;
+    g_failed = "Wi-Fi settings";
+    if (wl_conf_read(wifi_conf, w->ssid, w->passphrase, &channel) != 0)
+        goto fail;
+    w->channel = (uint8_t)channel;
+
+    g_failed = "network";
+    w->txq = calloc(TX_QUEUE_SLOTS, sizeof(*w->txq));
+    w->sock_out = malloc(WL_SOCK_OUT);
+    if (!w->txq || !w->sock_out || pthread_create(&w->tx_thread, NULL, tx_thread_main, w) != 0)
+        goto fail;
+    w->tx_running = 1;
+    if (net_up(w, 0) != 0)
+        goto fail;
+    cp_net_eth_ipv6(w->net, is);
+    if (memcmp(is, want, 16) != 0) { /* the driver drops every frame from any other address */
+        LOGE(TAG, "our IPv6 address is not the one cicwlan gave");
+        goto fail;
+    }
+    cp_net_on_ports(sock_ports, w);
+    cp_net_ports_changed(); /* AirPlay's and mDNS's, open already */
+    if (pthread_create(&w->rx_thread, NULL, sock_rx_main, w) != 0)
+        goto fail;
+    w->rx_running = 1;
+
+    if (bluetooth) {
+        struct bt_cicbt_cfg bcfg;
+        memset(&bcfg, 0, sizeof(bcfg));
+        bcfg.path = bluetooth;
+        bcfg.on_ready = on_bt_rfcomm_ready;
+        bcfg.cancelled = cfg->cancelled;
+        bcfg.user = w;
+        g_failed = "Bluetooth driver";
+        w->cicbt = bt_cicbt_start(&bcfg);
+        if (!w->cicbt) {
+            if (start_cancelled(w))
+                g_failed = "cancelled";
+            goto fail;
+        }
+    }
+    LOGI(TAG, "Wireless CarPlay transport up over cicwlan%s: ch=%u, IPv6 only", w->cicbt ? " and cicbt" : "",
+         (unsigned)w->channel);
+    g_failed = "";
+    return w;
+fail:
+    LOGE(TAG, "wireless start over the drivers failed at: %s", g_failed);
+    cp_wireless_stop(w);
+    return NULL;
+}
+
 void cp_wireless_stop(struct cp_wireless *w)
 {
     if (!w)
@@ -1055,6 +1303,8 @@ void cp_wireless_stop(struct cp_wireless *w)
         bt_stack_stop(w->bt);
         w->bt = NULL;
     }
+    bt_cicbt_stop(w->cicbt);
+    w->cicbt = NULL;
     if (w->rx_running) {
         pthread_join(w->rx_thread, NULL);
         w->rx_running = 0;
@@ -1062,6 +1312,8 @@ void cp_wireless_stop(struct cp_wireless *w)
     /* After the RX thread, which is what calls cp_ctrl_joined, _left and _found. */
     cp_ctrl_stop(w->ctrl);
     w->ctrl = NULL;
+    if (w->sock >= 0)
+        cp_net_on_ports(NULL, NULL);
     if (w->mdns) {
         cp_mdns_stop(w->mdns);
         w->mdns = NULL;
@@ -1084,6 +1336,9 @@ void cp_wireless_stop(struct cp_wireless *w)
     }
     free(w->txq);
     w->txq = NULL;
+    free(w->sock_out);
+    if (w->sock >= 0)
+        close(w->sock);
     if (w->snd_running) { /* after every thread that queues frames */
         pthread_mutex_lock(&w->snd_lock);
         w->snd_stop = 1;
@@ -1110,6 +1365,7 @@ void cp_wireless_stop(struct cp_wireless *w)
     pthread_mutex_destroy(&w->snd_lock);
     pthread_mutex_destroy(&w->rtl_lock);
     pthread_mutex_destroy(&w->psk_lock);
+    pthread_mutex_destroy(&w->sock_lock);
     memset(w->passphrase, 0, sizeof(w->passphrase));
     memset(w->pmk, 0, sizeof(w->pmk));
     free(w);
@@ -1120,11 +1376,11 @@ const char *cp_wireless_passphrase(const struct cp_wireless *w) { return w ? w->
 const uint8_t *cp_wireless_bssid(const struct cp_wireless *w) { return w ? w->bssid : NULL; }
 const char *cp_wireless_bt_mac(const struct cp_wireless *w)
 {
-    return (w && w->bt) ? bt_stack_mac(w->bt) : "";
+    return !w ? "" : w->cicbt ? bt_cicbt_mac(w->cicbt) : w->bt ? bt_stack_mac(w->bt) : "";
 }
 const char *cp_wireless_ipv4(const struct cp_wireless *w)
 {
-    return (w && w->net) ? cp_net_eth_ipv4_text(w->net) : "";
+    return (w && w->net && w->sock < 0) ? cp_net_eth_ipv4_text(w->net) : "";
 }
 const char *cp_wireless_ipv6(const struct cp_wireless *w)
 {
@@ -1135,16 +1391,26 @@ int cp_wireless_dongle_gone(const struct cp_wireless *w) { return w ? w->rx_ende
 
 int cp_wireless_page_phone(struct cp_wireless *w, int force)
 {
+    if (w && w->cicbt) {
+        bt_cicbt_recall(w->cicbt, force);
+        return 0;
+    }
     return (w && w->bt) ? bt_stack_page_bonded(w->bt, force) : -1;
 }
 
 int cp_wireless_recall(struct cp_wireless *w, const char *peer_mac, int force)
 {
+    if (w && w->cicbt) {
+        bt_cicbt_recall(w->cicbt, force);
+        return 0;
+    }
     return (w && w->bt) ? bt_stack_recall(w->bt, peer_mac, force) : -1;
 }
 
 void cp_wireless_recall_hold(struct cp_wireless *w, int off)
 {
+    if (w && w->cicbt)
+        bt_cicbt_hold(w->cicbt, off);
     if (w && w->bt)
         bt_stack_recall_hold(w->bt, off);
 }
@@ -1186,6 +1452,8 @@ void cp_wireless_drop_bt(struct cp_wireless *w)
 
 void cp_wireless_mark_manual_disconnect(struct cp_wireless *w, const char *peer_mac)
 {
+    if (w && w->cicbt)
+        bt_cicbt_manual(w->cicbt);
     if (w && w->bt && peer_mac && peer_mac[0])
         bt_stack_mark_manual_disconnect(w->bt, peer_mac);
 }
@@ -1200,6 +1468,8 @@ void cp_wireless_phones(struct cp_wireless *w, const char *session_peer)
 {
     uint8_t out[AP_SHUT_OUT_MAX][6];
     int n;
+    if (w && w->cicbt)
+        bt_cicbt_session(w->cicbt, cb_came(w)); /* also with a phone not known by its Bluetooth */
     if (!w || !w->bt)
         return;
     bt_stack_hold(w->bt, session_peer);

@@ -1091,3 +1091,23 @@ void cp_net_stop(struct cp_net *n)
          n->rx_dropped, n->tx_frames, n->tx_failed);
     free(n);
 }
+
+static pthread_mutex_t g_ports_lock = PTHREAD_MUTEX_INITIALIZER;
+static void (*g_ports_fn)(void *user);
+static void *g_ports_user;
+
+void cp_net_on_ports(void (*fn)(void *user), void *user)
+{
+    pthread_mutex_lock(&g_ports_lock);
+    g_ports_fn = fn;
+    g_ports_user = user;
+    pthread_mutex_unlock(&g_ports_lock);
+}
+
+void cp_net_ports_changed(void)
+{
+    pthread_mutex_lock(&g_ports_lock);
+    if (g_ports_fn)
+        g_ports_fn(g_ports_user);
+    pthread_mutex_unlock(&g_ports_lock);
+}

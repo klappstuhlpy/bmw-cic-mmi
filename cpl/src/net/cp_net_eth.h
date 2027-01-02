@@ -58,6 +58,10 @@ struct cp_net_eth_counters {
 };
 void cp_net_eth_counters(const struct cp_net_eth *e, struct cp_net_eth_counters *out);
 
+/* The ports the phone may have to reach now: TCP listeners, bound UDP and TCP connections, each once. Returns how many
+ * (at most max). */
+int cp_net_eth_ports(uint16_t *out, int max);
+
 struct netif *cp_net_eth_netif(struct cp_net_eth *e);
 void cp_net_eth_ipv6(const struct cp_net_eth *e, uint8_t out[16]);
 const char *cp_net_eth_ipv6_text(const struct cp_net_eth *e);

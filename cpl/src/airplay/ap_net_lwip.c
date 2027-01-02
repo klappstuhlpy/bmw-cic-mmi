@@ -105,6 +105,7 @@ static int open_any(const char *address, int port, int type, int *bound_port)
         return -1;
     if (bound_port)
         *bound_port = bound_port_of(fd);
+    cp_net_ports_changed();
     return fd;
 }
 
@@ -287,8 +288,10 @@ void ap_net_shutdown(int fd)
 
 void ap_net_close(int fd)
 {
-    if (fd >= 0)
+    if (fd >= 0) {
         lwip_close(fd);
+        cp_net_ports_changed();
+    }
 }
 
 void ap_net_tcp_tune(int fd)

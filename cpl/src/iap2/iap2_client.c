@@ -857,9 +857,9 @@ struct iap2_client *iap2_wireless_start(struct cp_stream *bt,
     }
     int timeout = config->control_timeout_ms;
     LOGI("iap2-bt",
-         "wireless Bluetooth iAP2 bootstrap starting ssid=%s channel=%d security=%d addresses=%zu "
+         "wireless Bluetooth iAP2 bootstrap starting channel=%d security=%d addresses=%zu "
          "port=%d sourceVersion=%s",
-         c->config.ssid, c->config.channel, (int)c->config.security, c->config.ip_address_count,
+         c->config.channel, (int)c->config.security, c->config.ip_address_count,
          c->config.airplay_port, c->config.source_version);
 
     /* The control thread may fire callbacks straight away, so the run must be

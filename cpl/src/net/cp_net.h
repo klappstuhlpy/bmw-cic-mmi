@@ -48,4 +48,9 @@ void cp_net_ack_hook(struct tcp_pcb *pcb, const struct tcp_hdr *hdr, const struc
 void cp_net_eth_input_set(int active);
 void cp_net_eth_ack_reset(void);
 
+/* Told after every listening or UDP socket AirPlay opens or closes (ap_net_lwip.c): cicwlan lets the phone only to ports
+ * it was told of. fn is called without the core lock; NULL: nobody. cp_net_eth_ports() says which they are. */
+void cp_net_on_ports(void (*fn)(void *user), void *user);
+void cp_net_ports_changed(void);
+
 #endif

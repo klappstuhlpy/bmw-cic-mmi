@@ -16,6 +16,7 @@
 #include "lwip/priv/tcp_priv.h"
 #include "lwip/tcp.h"
 #include "lwip/tcpip.h"
+#include "lwip/udp.h"
 #include "netif/ethernet.h"
 
 #include "cp_log.h"
@@ -453,6 +454,31 @@ void cp_net_eth_counters(const struct cp_net_eth *e, struct cp_net_eth_counters 
     out->rx_tcp_behind = e->rx_tcp_behind;
     out->tx_tcp = e->tx_tcp;
     out->tx_tcp_again = e->tx_tcp_again;
+}
+
+static int port_add(uint16_t *out, int n, int max, uint16_t port)
+{
+    for (int i = 0; i < n; i++)
+        if (out[i] == port)
+            return n;
+    if (port && n < max)
+        out[n++] = port;
+    return n;
+}
+
+int cp_net_eth_ports(uint16_t *out, int max)
+{
+    int n = 0;
+    LOCK_TCPIP_CORE();
+    for (struct tcp_pcb_listen *l = tcp_listen_pcbs.listen_pcbs; l; l = l->next)
+        n = port_add(out, n, max, l->local_port);
+    for (struct udp_pcb *u = udp_pcbs; u; u = u->next)
+        n = port_add(out, n, max, u->local_port);
+    /* A connection outlives its listener (ap_buffered.c) and needs the port as long. Last: the others must fit. */
+    for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next)
+        n = port_add(out, n, max, p->local_port);
+    UNLOCK_TCPIP_CORE();
+    return n;
 }
 
 struct netif *cp_net_eth_netif(struct cp_net_eth *e)
