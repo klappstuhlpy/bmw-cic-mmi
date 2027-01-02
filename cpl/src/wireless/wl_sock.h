@@ -15,6 +15,8 @@
 #define WL_SOCK_FRAME_MAX 1514u
 #define WL_SOCK_OUT 24576u /* one write: up to 16 whole frames with their headers */
 
+/* 1: a program answers at the socket dir/name. Its file alone says little: one that was killed leaves it. Never waits. */
+int wl_sock_there(const char *dir, const char *name);
 /* Asks for IPv6. The socket, and the only hardware and IPv6 address this side may use; -1: no driver, or it refuses. */
 int wl_sock_open(const char *path, uint8_t mac[6], uint8_t ipv6[16]);
 /* Writes all of it; 0, or -1: the driver went, or read nothing for 5 s, and the socket is over. */

@@ -159,23 +159,42 @@ static void touch(const char *name)
     fclose(f);
 }
 
+/* A driver's socket; closed again, it is one whose driver was killed: the file stays. */
+static int door(const char *name)
+{
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    snprintf(a.sun_path, sizeof(a.sun_path), DIR "/%s", name);
+    unlink(a.sun_path);
+    assert(fd >= 0 && bind(fd, (struct sockaddr *)&a, sizeof(a)) == 0 && listen(fd, 8) == 0);
+    return fd;
+}
+
 static void *later(void *unused)
 {
     (void)unused;
     usleep(600000);
-    touch("wifi");
-    touch("bluetooth");
+    door("wifi");
+    door("bluetooth");
     return NULL;
 }
 
 static void selection(void)
 {
     pthread_t th;
+    uint64_t since = 0;
+    int wifi, bt;
     assert(system("rm -rf " DIR " && mkdir -p " DIR "/apps/wifi " DIR "/apps/bt") == 0);
     assert(!cp_drivers_present(DIR) && !cp_drivers_wait(DIR, DIR, 5000, NULL)); /* not at boot: no wait */
-    touch("wifi");
+    wifi = door("wifi");
     assert(!cp_drivers_present(DIR)); /* one is not enough */
-    unlink(DIR "/wifi");
+    bt = door("bluetooth");
+    for (int i = 0; i < 20; i++)
+        assert(cp_drivers_present(DIR)); /* also one too busy to answer */
+    close(wifi);
+    assert(!cp_drivers_present(DIR)); /* its file is still there, nobody behind it */
+    close(bt);
+    assert(!cp_drivers_wait(DIR, DIR, 5000, NULL));
     touch("apps/wifi/BOOT");
     touch("apps/bt/BOOT");
     assert(!cp_drivers_wait(DIR, DIR, 300, NULL));
@@ -185,6 +204,12 @@ static void selection(void)
     unlink(DIR "/wifi");
     touch("apps/bt/DISABLE");
     assert(!cp_drivers_wait(DIR, DIR, 5000, NULL));
+
+    /* The stick is pulled: cicwlan runs on and says nothing. A short drop is the stick coming back by itself. */
+    assert(!cp_drivers_dongle_away(&since, 1, 1000) && !cp_drivers_dongle_away(&since, 0, 2000));
+    assert(!cp_drivers_dongle_away(&since, 0, 11000) && !cp_drivers_dongle_away(&since, 1, 11500));
+    assert(!cp_drivers_dongle_away(&since, 0, 12000) && !cp_drivers_dongle_away(&since, 0, 21000));
+    assert(cp_drivers_dongle_away(&since, 0, 22000));
 }
 
 int main(int argc, char **argv)

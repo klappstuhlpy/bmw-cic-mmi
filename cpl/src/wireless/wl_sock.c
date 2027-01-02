@@ -42,6 +42,22 @@ int wl_sock_write(int fd, const uint8_t *p, size_t len)
     return 0;
 }
 
+int wl_sock_there(const char *dir, const char *name)
+{
+    struct sockaddr_un a;
+    int ok, fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        return 0;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    fcntl(fd, F_SETFL, O_NONBLOCK);
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    snprintf(a.sun_path, sizeof(a.sun_path), "%s/%s", dir, name);
+    ok = connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0 || errno == EAGAIN || errno == EINPROGRESS; /* busy: it lives */
+    close(fd);
+    return ok;
+}
+
 int wl_sock_open(const char *path, uint8_t mac[6], uint8_t ipv6[16])
 {
     struct sockaddr_un a;

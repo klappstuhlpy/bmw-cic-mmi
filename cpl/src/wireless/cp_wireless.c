@@ -739,6 +739,7 @@ static void *rx_thread_main(void *arg)
 /* cicwlan does not notice a phone that just goes away, so nothing from it for this long means it has left, as ap_mlme's
  * sta_idle_timeout_ms. Only once it was on AirPlay, which is never silent: a phone that is merely idle sends no IPv6. */
 #define SOCK_SILENT_MS 15000u
+#define DONGLE_AWAY_MS 10000u
 
 static int port_in(const uint16_t *p, int n, uint16_t port)
 {
@@ -980,7 +981,16 @@ static int there(const char *dir, const char *name)
     return access(p, F_OK) == 0;
 }
 
-int cp_drivers_present(const char *dev) { return there(dev, "wifi") && there(dev, "bluetooth"); }
+int cp_drivers_present(const char *dev) { return wl_sock_there(dev, "wifi") && wl_sock_there(dev, "bluetooth"); }
+
+int cp_drivers_dongle_away(uint64_t *since, int here, uint64_t now_ms)
+{
+    if (here)
+        *since = 0;
+    else if (!*since)
+        *since = now_ms;
+    return !here && now_ms - *since >= DONGLE_AWAY_MS;
+}
 
 int cp_drivers_wait(const char *dev, const char *cicapps, int wait_ms, int (*cancelled)(void))
 {

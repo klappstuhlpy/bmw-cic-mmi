@@ -2122,6 +2122,8 @@ static void *worker(void *arg)
     struct cp_wireless *wireless_ctx = NULL;
     struct iap2_client *iap2 = NULL;
     int usb_open = 0, input_running = 0, wireless = 0;
+    int dongle_held = 0;          /* over the drivers: io-usb tells us about their dongle */
+    uint64_t dongle_away = 0;
     int end = CICPLAY_END_NONE;   /* why it ends, where the loop or a start step knows it (cicplay_last_end) */
     pthread_t input_tid;
     sigset_t set;
@@ -2350,6 +2352,8 @@ static void *worker(void *arg)
         /* Both of isaacrivas10's drivers run: they have the dongle, and this session is their client. */
         int drivers = cp_drivers_wait(CP_DRIVERS_DEV, CP_DRIVERS_APPS, 30000, cicplay_stopping);
         LOGI(TAG, "wireless over %s", drivers ? "cicwlan and cicbt" : "our own driver");
+        if (drivers && !(dongle_held = cp_rtl_qnx_hold() == 0))
+            LOGW(TAG, "no connection to io-usb: an unplugged dongle will not be noticed");
         if (!drivers)
             rtl_qnx = cp_rtl_qnx_open(mono_ms() + 15000, cicplay_stopping, &wlan_usb, &bt_usb);
         if (!drivers && (!rtl_qnx || !wlan_usb)) {
@@ -2473,7 +2477,8 @@ static void *worker(void *arg)
         worker_wait(steady ? 500 : 200);
         /* The dongle's RX has ended: nothing comes from the phone any more, and with screen mirroring no timeout would
            end the session. It ends now, also while waiting for the phone. */
-        if (wireless && wireless_ctx && cp_wireless_dongle_gone(wireless_ctx)) {
+        if ((wireless && wireless_ctx && cp_wireless_dongle_gone(wireless_ctx)) ||
+            (dongle_held && cp_drivers_dongle_away(&dongle_away, cp_rtl_qnx_ready(), (uint64_t)mono_ms()))) {
             /* Over the drivers the dongle is not ours: io-usb says whether it is still there. */
             int unplugged = rtl_qnx ? cp_rtl_qnx_gone() : !cp_rtl_qnx_probe(400);
             LOGE(TAG, "[cicplay.wl.gone] the Wi-Fi dongle %s: the session ends now",
@@ -2662,6 +2667,8 @@ stop:
         }
         if (rtl_qnx)
             cp_rtl_qnx_close(rtl_qnx);
+        if (dongle_held)
+            cp_rtl_qnx_release();
     } else {
         pthread_mutex_lock(&g_lock);
         iap2 = g_iap2;

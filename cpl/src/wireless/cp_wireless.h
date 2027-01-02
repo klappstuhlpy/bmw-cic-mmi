@@ -55,10 +55,14 @@ struct cp_wireless_cfg {
  * them after cp_wireless_stop). bt_usb may be NULL to run WLAN SoftAP alone. */
 struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_usb *bt_usb,
                                       const struct cp_wireless_cfg *cfg);
-/* Whether isaacrivas10's drivers run: both sockets are in dev (CP_DRIVERS_DEV). */
+/* Whether isaacrivas10's drivers run: both sockets in dev (CP_DRIVERS_DEV) are answered. One whose driver was killed is
+ * still there. Does not wait. */
 #define CP_DRIVERS_DEV "/dev/shmem"
 #define CP_DRIVERS_APPS "/mnt/hbuser/cicapps"
 int cp_drivers_present(const char *dev);
+/* cicwlan runs on when its stick is pulled. 1 once the stick has been away for 10 s without a break: a shorter drop is
+ * the stick coming back by itself. here: io-usb has it now; *since: this function's, 0 at the session's start. */
+int cp_drivers_dongle_away(uint64_t *since, int here, uint64_t now_ms);
 /* The same for a session about to start: if both apps are switched on to start at boot (their BOOT and DISABLE files
  * under cicapps), it waits up to wait_ms for them first. Else the session takes the dongle before they can. */
 int cp_drivers_wait(const char *dev, const char *cicapps, int wait_ms, int (*cancelled)(void));
